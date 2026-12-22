@@ -1,0 +1,283 @@
+import Foundation
+
+@available(macOS 10.15, iOS 13, tvOS 13, watchOS 6, *)
+public actor CryptoSession {
+
+    public struct EncryptedPDF: Sendable {
+
+        public let data: Data
+
+        public let wrappedKey: WrappedKey<ContentEncryptionKey>
+
+        public let context: KeyWrappingContext.Content
+
+        public init(data: Data, wrappedKey: WrappedKey<ContentEncryptionKey>, context: KeyWrappingContext.Content) {
+
+            self.data = data
+            
+            self.wrappedKey = wrappedKey
+            
+            self.context = context
+        }
+    }
+
+    private var configuration: CryptoConfiguration?
+
+    private var keyEncryptionKey: KeyEncryptionKey?
+
+    private var cancellations: [UUID: @Sendable () -> Void] = [:]
+
+    private var lockWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private let beforeCompletion: (@Sendable () async -> Void)?
+    
+    public private(set) var state: CryptoSessionState = .uninitialized
+
+    public private(set) var sessionID: UUID?
+
+    public var isUnlocked: Bool {
+        state == .unlocked
+    }
+
+    public var isLocked: Bool {
+        !isUnlocked
+    }
+
+    public init() {
+
+        beforeCompletion = nil
+    }
+
+    init(beforeCompletion: @escaping @Sendable () async -> Void) {
+
+        self.beforeCompletion = beforeCompletion
+    }
+
+    public func configure(_ configuration: CryptoConfiguration) async throws {
+
+        do {
+            
+            try CryptoConfigurationService.validate(configuration)
+            
+        } catch {
+            await reset()
+            
+            throw error
+        }
+
+        self.configuration = configuration
+
+        await lock()
+    }
+
+    public func unlock(password: String) async throws {
+
+        guard let configuration else {
+            throw CryptoError.sessionNotConfigured
+        }
+
+        guard state != .unlocked else {
+            throw CryptoError.sessionAlreadyUnlocked
+        }
+
+        guard state == .locked else {
+            throw CryptoError.sessionBusy
+        }
+
+        let operation = try start {
+            try CryptoConfigurationService.unlock(configuration, password: password)
+        }
+
+        state = .unlocking
+
+        defer {
+
+            if state == .unlocking {
+                state = .locked
+            }
+
+            finish(operation.id)
+        }
+
+        let key = try await operation.value()
+
+        guard state == .unlocking else {
+            throw CancellationError()
+        }
+
+        try Task.checkCancellation()
+
+        keyEncryptionKey = key
+        
+        sessionID = UUID()
+        
+        state = .unlocked
+    }
+
+    public func lock() async {
+
+        keyEncryptionKey = nil
+        
+        sessionID = nil
+
+        guard !cancellations.isEmpty else {
+            state = configuration == nil ? .uninitialized : .locked
+            return
+        }
+
+        state = .locking
+
+        for cancel in cancellations.values {
+            cancel()
+        }
+
+        await withCheckedContinuation { continuation in
+            lockWaiters.append(continuation)
+        }
+    }
+
+    public func reset() async {
+
+        configuration = nil
+
+        await lock()
+    }
+
+    public func encrypt(_ pdf: Data, fileID: UUID) async throws -> EncryptedPDF {
+
+        try await withKey { key in
+
+            let contentKey = ContentEncryptionKey(fileID: fileID, purpose: .pdf)
+
+            let data = try PDFCryptor(contentKey: contentKey).encrypt(pdf)
+
+            try Task.checkCancellation()
+
+            let wrappedKey = try KeyWrappingService.wrap(using: key, contentKey)
+
+            return EncryptedPDF(data: data, wrappedKey: wrappedKey, context: contentKey.context)
+        }
+    }
+
+    public func decrypt(_ encryptedPDF: EncryptedPDF) async throws -> Data {
+
+        try await withKey { key in
+
+            let contentKey = try KeyWrappingService.unwrap(using: key, encryptedPDF.wrappedKey, context: encryptedPDF.context)
+
+            try Task.checkCancellation()
+
+            return try PDFCryptor(contentKey: contentKey).decrypt(encryptedPDF.data)
+        }
+    }
+
+    public func encryptWSPDF(_ pdf: Data, fileID: UUID) async throws -> Data {
+
+        try await withKey { key in
+
+            try WSPDFService.encrypt(using: key, pdf, fileID: fileID)
+        }
+    }
+
+    public func decryptWSPDF(_ data: Data, expectedFileID: UUID? = nil, expectedContentID: UUID? = nil) async throws -> Data {
+
+        try await withKey { key in
+
+            try WSPDFService.decrypt(using: key, data, expectedFileID: expectedFileID, expectedContentID: expectedContentID)
+        }
+    }
+
+    private func withKey<Value: Sendable>(_ operation: @escaping @Sendable (KeyEncryptionKey) throws -> Value) async throws -> Value {
+
+        guard let keyEncryptionKey, let sessionID, isUnlocked else {
+            
+            throw CryptoError.sessionLocked
+            
+        }
+
+        let work = try start {
+            
+            try operation(keyEncryptionKey)
+            
+        }
+
+        defer {
+            finish(work.id)
+        }
+
+        let value = try await work.value()
+
+        guard self.sessionID == sessionID, isUnlocked else {
+            
+            throw CancellationError()
+            
+        }
+
+        try Task.checkCancellation()
+
+        return value
+    }
+
+    private func start<Value: Sendable>(_ operation: @escaping @Sendable () throws -> Value) throws -> Operation<Value> {
+
+        try Task.checkCancellation()
+
+        let task = Task.detached(priority: Task.currentPriority) { [beforeCompletion] in
+
+            try Task.checkCancellation()
+
+            let value = try operation()
+
+            await beforeCompletion?()
+
+            try Task.checkCancellation()
+
+            return value
+        }
+
+        let work = Operation(task: task)
+
+        cancellations[work.id] = { task.cancel() }
+
+        return work
+    }
+
+    private func finish(_ id: UUID) {
+
+        cancellations[id] = nil
+
+        guard state == .locking, cancellations.isEmpty else {
+            return
+        }
+
+        state = configuration == nil ? .uninitialized : .locked
+
+        let waiters = lockWaiters
+
+        lockWaiters.removeAll()
+
+        for waiter in waiters {
+            
+            waiter.resume()
+            
+        }
+    }
+
+    private struct Operation<Value: Sendable>: Sendable {
+
+        let id = UUID()
+
+        let task: Task<Value, Error>
+
+        func value() async throws -> Value {
+
+            try await withTaskCancellationHandler {
+                
+                try await task.value
+                
+            } onCancel: {
+                task.cancel()
+            }
+        }
+    }
+}
