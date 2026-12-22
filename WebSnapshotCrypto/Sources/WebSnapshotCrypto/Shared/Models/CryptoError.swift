@@ -1,0 +1,61 @@
+public enum CryptoError: Error, Equatable, Sendable {
+    case invalidKeySize
+
+    case invalidKeyPurpose
+
+    case invalidWrappedKeySize
+
+    case emptyPassword
+
+    case invalidSaltSize
+
+    case keyDerivationFailed
+
+    case invalidConfiguration
+
+    case configurationTooLarge
+
+    case unsupportedConfigurationVersion
+
+    case invalidConfigurationRevision
+
+    case configurationRevisionOverflow
+
+    case invalidIterationCount
+
+    case sessionNotConfigured
+
+    case sessionLocked
+
+    case sessionAlreadyUnlocked
+
+    case sessionBusy
+
+    case missingPDFHeader
+
+    case invalidWSPDFHeader
+
+    case invalidMagicNumber
+
+    case unsupportedWSPDFVersion
+
+    case invalidHeaderSize
+
+    case unsupportedCipherSuite
+
+    case unsupportedFlags
+
+    case invalidWSPDFSize
+
+    case wspdfTooLarge
+
+    case cryptoLibraryIDMismatch
+
+    case keyIDMismatch
+
+    case fileIDMismatch
+
+    case contentIDMismatch
+
+    case combinedRepresentationUnavailable
+}
