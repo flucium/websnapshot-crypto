@@ -23,6 +23,26 @@ public enum CryptoError: Error, Equatable, Sendable {
 
     case invalidIterationCount
 
+    case secureEnclaveUnavailable
+
+    case biometryUnavailable
+
+    case biometryNotEnrolled
+
+    case biometryLockout
+
+    case invalidAuthenticationReason
+
+    case biometricAuthenticationFailed
+
+    case biometricKeyUnavailable
+
+    case invalidBiometricConfiguration
+
+    case unsupportedBiometricConfigurationVersion
+
+    case biometricConfigurationMismatch
+
     case sessionNotConfigured
 
     case sessionLocked
