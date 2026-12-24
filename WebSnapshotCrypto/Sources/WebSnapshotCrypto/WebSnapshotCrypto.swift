@@ -1,3 +1,9 @@
+// ---
+// December 24, 2026
+//  Xmas Eve
+// ---
+
+
 import Foundation
 import CryptoKit
 
@@ -19,8 +25,7 @@ public struct PDFCryptor: Sendable {
         
         self.key = key
     }
-    
-    // From
+
     //  content key
     public init(contentKey: ContentEncryptionKey) throws {
 
