@@ -72,6 +72,38 @@ public actor CryptoSession {
 
     public func unlock(password: String) async throws {
 
+        try await unlock {
+            configuration in
+            
+            try CryptoConfigurationService.unlock(configuration, password: password)
+        }
+    }
+    
+    // ===
+    // macOS
+    // ===
+    #if os(macOS)
+    @available(macOS 14, *)
+    public func unlock(biometricConfiguration: BiometricConfiguration, reason: String) async throws {
+
+        try await unlock(biometricConfiguration: biometricConfiguration, reason: reason, using: SecureEnclaveKeyService())
+        
+    }
+
+    @available(macOS 14, *)
+    func unlock(biometricConfiguration: BiometricConfiguration, reason: String, using provider: any BiometricKeyProvider) async throws {
+
+        try await unlock {
+            configuration in
+            
+            try await BiometricConfigurationService.unlock(configuration, using: biometricConfiguration, reason: reason, provider: provider)
+        }
+        
+    }
+    #endif
+
+    private func unlock(using loadKey: @escaping @Sendable (CryptoConfiguration) async throws -> KeyEncryptionKey) async throws {
+
         guard let configuration else {
             throw CryptoError.sessionNotConfigured
         }
@@ -85,7 +117,7 @@ public actor CryptoSession {
         }
 
         let operation = try start {
-            try CryptoConfigurationService.unlock(configuration, password: password)
+            try await loadKey(configuration)
         }
 
         state = .unlocking
@@ -121,7 +153,9 @@ public actor CryptoSession {
         sessionID = nil
 
         guard !cancellations.isEmpty else {
+            
             state = configuration == nil ? .uninitialized : .locked
+            
             return
         }
 
@@ -145,7 +179,8 @@ public actor CryptoSession {
 
     public func encrypt(_ pdf: Data, fileID: UUID) async throws -> EncryptedPDF {
 
-        try await withKey { key in
+        try await withKey {
+            key in
 
             let contentKey = ContentEncryptionKey(fileID: fileID, purpose: .pdf)
 
@@ -161,7 +196,8 @@ public actor CryptoSession {
 
     public func decrypt(_ encryptedPDF: EncryptedPDF) async throws -> Data {
 
-        try await withKey { key in
+        try await withKey {
+            key in
 
             let contentKey = try KeyWrappingService.unwrap(using: key, encryptedPDF.wrappedKey, context: encryptedPDF.context)
 
@@ -173,7 +209,8 @@ public actor CryptoSession {
 
     public func encryptWSPDF(_ pdf: Data, fileID: UUID) async throws -> Data {
 
-        try await withKey { key in
+        try await withKey {
+            key in
 
             try WSPDFService.encrypt(using: key, pdf, fileID: fileID)
         }
@@ -181,7 +218,8 @@ public actor CryptoSession {
 
     public func decryptWSPDF(_ data: Data, expectedFileID: UUID? = nil, expectedContentID: UUID? = nil) async throws -> Data {
 
-        try await withKey { key in
+        try await withKey {
+            key in
 
             try WSPDFService.decrypt(using: key, data, expectedFileID: expectedFileID, expectedContentID: expectedContentID)
         }
@@ -218,7 +256,7 @@ public actor CryptoSession {
         return value
     }
 
-    private func start<Value: Sendable>(_ operation: @escaping @Sendable () throws -> Value) throws -> Operation<Value> {
+    private func start<Value: Sendable>(_ operation: @escaping @Sendable () async throws -> Value) throws -> Operation<Value> {
 
         try Task.checkCancellation()
 
@@ -226,7 +264,7 @@ public actor CryptoSession {
 
             try Task.checkCancellation()
 
-            let value = try operation()
+            let value = try await operation()
 
             await beforeCompletion?()
 
@@ -237,7 +275,9 @@ public actor CryptoSession {
 
         let work = Operation(task: task)
 
-        cancellations[work.id] = { task.cancel() }
+        cancellations[work.id] = {
+            task.cancel()
+        }
 
         return work
     }
