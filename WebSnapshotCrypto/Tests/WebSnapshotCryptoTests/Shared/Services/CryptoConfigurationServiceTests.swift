@@ -33,6 +33,28 @@ struct CryptoConfigurationServiceTests {
         #expect(encryption["encryptedKEK"] as? String == configuration.keyEncryption.encryptedKEK.base64EncodedString())
     }
 
+    @Test func unlocksWithRestoredPasswordKey() throws {
+        let configuration = try CryptoConfigurationService.create(password: "password")
+        let salt = configuration.keyDerivation.salt
+        let key = try PasswordKey("password", salt)
+        let restored = try PasswordKey(validating: key.key, salt: salt)
+        let expected = try CryptoConfigurationService.unlock(configuration, password: "password")
+        let actual = try CryptoConfigurationService.unlock(configuration, using: restored)
+
+        #expect(actual.key == expected.key)
+        #expect(actual.context == expected.context)
+
+        let mismatched = try PasswordKey(validating: key.key, salt: PDFCryptor.generateSalt())
+        #expect(throws: CryptoError.invalidConfiguration) {
+            try CryptoConfigurationService.unlock(configuration, using: mismatched)
+        }
+
+        let incorrect = try PasswordKey(validating: CryptoKeyService.generateKey(), salt: salt)
+        try expectAuthenticationFailure {
+            try CryptoConfigurationService.unlock(configuration, using: incorrect)
+        }
+    }
+
     @Test func changingPasswordPreservesWrappedContent() throws {
         let original = try CryptoConfigurationService.create(password: "original")
         let kek = try CryptoConfigurationService.unlock(original, password: "original")

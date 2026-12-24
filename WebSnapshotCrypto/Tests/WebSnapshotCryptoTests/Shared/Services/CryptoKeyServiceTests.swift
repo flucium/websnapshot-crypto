@@ -25,11 +25,30 @@ struct CryptoKeyServiceTests {
         let library = KeyWrappingContext(cryptoLibraryID: UUID(), keyID: UUID())
         let content = KeyWrappingContext.Content(fileID: UUID(), contentID: UUID(), purpose: .pdf)
         #expect(throws: CryptoError.invalidKeySize) {
+            try PasswordKey(validating: key, salt: PDFCryptor.generateSalt())
+        }
+        #expect(throws: CryptoError.invalidKeySize) {
             try KeyEncryptionKey(validating: key, context: library)
         }
         #expect(throws: CryptoError.invalidKeySize) {
             try ContentEncryptionKey(validating: key, context: content)
         }
+    }
+
+    @Test(arguments: [0, 15, 17])
+    func rejectsInvalidRestoredPasswordKeySalt(byteCount: Int) {
+        let key = CryptoKeyService.generateKey()
+        #expect(throws: CryptoError.invalidSaltSize) {
+            try PasswordKey(validating: key, salt: Data(repeating: 0, count: byteCount))
+        }
+    }
+
+    @Test func restoresPasswordKeyWithOriginalSalt() throws {
+        let key = CryptoKeyService.generateKey()
+        let salt = PDFCryptor.generateSalt()
+        let restored = try PasswordKey(validating: key, salt: salt)
+        #expect(restored.key == key)
+        #expect(restored.salt == salt)
     }
 
     @Test func generatesValid256BitKey() throws {

@@ -429,6 +429,105 @@ struct CryptoSessionTests {
         #expect(try await session.decryptWSPDF(data, expectedFileID: fileID) == pdf)
     }
 
+    #if os(macOS)
+    @available(macOS 14, *)
+    @Test func passwordAndBiometricsOpenEachOthersPDFs() async throws {
+        let configuration = try Self.configuration.get()
+        let provider = TestBiometricKeyProvider()
+        let biometric = try await BiometricConfigurationService.create(configuration, password: "password", reason: "Register", using: provider)
+        let session = CryptoSession()
+        let fileID = UUID()
+
+        try await session.configure(configuration)
+        try await session.unlock(password: "password")
+        let originalID = try #require(await session.sessionID)
+        let original = try await session.encryptWSPDF(pdf, fileID: fileID)
+        await session.lock()
+
+        try await session.unlock(biometricConfiguration: biometric, reason: "Unlock", using: provider)
+        let biometricID = try #require(await session.sessionID)
+        #expect(biometricID != originalID)
+        #expect(try await session.decryptWSPDF(original, expectedFileID: fileID) == pdf)
+        let encrypted = try await session.encryptWSPDF(pdf, fileID: fileID)
+
+        await #expect(throws: CryptoError.sessionAlreadyUnlocked) {
+            try await session.unlock(biometricConfiguration: biometric, reason: "Unlock", using: provider)
+        }
+
+        await session.lock()
+        #expect(await session.sessionID == nil)
+        try await session.unlock(password: "password")
+        #expect(try await session.decryptWSPDF(encrypted, expectedFileID: fileID) == pdf)
+    }
+
+    @available(macOS 14, *)
+    @Test func cancelledBiometricsAllowPasswordRetry() async throws {
+        let configuration = try Self.configuration.get()
+        let provider = TestBiometricKeyProvider()
+        let biometric = try await BiometricConfigurationService.create(configuration, password: "password", reason: "Register", using: provider)
+        let cancelled = TestBiometricKeyProvider(key: provider.key) {
+            throw CancellationError()
+        }
+        let session = CryptoSession()
+
+        await #expect(throws: CryptoError.sessionNotConfigured) {
+            try await session.unlock(biometricConfiguration: biometric, reason: "Unlock", using: cancelled)
+        }
+
+        try await session.configure(configuration)
+        await #expect(throws: CancellationError.self) {
+            try await session.unlock(biometricConfiguration: biometric, reason: "Unlock", using: cancelled)
+        }
+
+        #expect(await session.state == .locked)
+        #expect(await session.sessionID == nil)
+        try await session.unlock(password: "password")
+        #expect(await session.isUnlocked)
+    }
+
+    @available(macOS 14, *)
+    @Test(arguments: [true, false])
+    func discardsLateBiometricAuthentication(lockSession: Bool) async throws {
+        let configuration = try Self.configuration.get()
+        let provider = TestBiometricKeyProvider()
+        let biometric = try await BiometricConfigurationService.create(configuration, password: "password", reason: "Register", using: provider)
+        let gate = CompletionGate()
+        let pending = TestBiometricKeyProvider(key: provider.key, authenticate: gate.pause)
+        let session = CryptoSession()
+
+        try await session.configure(configuration)
+        await gate.enable()
+
+        let unlock = Task {
+            try await session.unlock(biometricConfiguration: biometric, reason: "Unlock", using: pending)
+        }
+
+        #expect(await gate.nextEvent() == .paused)
+        #expect(await session.state == .unlocking)
+        await #expect(throws: CryptoError.sessionBusy) {
+            try await session.unlock(password: "password")
+        }
+
+        let lock = Task {
+            if lockSession {
+                await session.lock()
+            } else {
+                unlock.cancel()
+            }
+        }
+
+        #expect(await gate.nextEvent() == .cancelled)
+        await gate.release()
+        await lock.value
+        await #expect(throws: CancellationError.self) {
+            try await unlock.value
+        }
+
+        #expect(await session.state == .locked)
+        #expect(await session.sessionID == nil)
+    }
+    #endif
+
     private actor CompletionGate {
 
         enum Event: Sendable {
