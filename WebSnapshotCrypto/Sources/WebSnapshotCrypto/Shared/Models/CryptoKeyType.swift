@@ -12,7 +12,14 @@ public struct PasswordKey: Sendable {
 
         let key = try KeyDerivationService.deriveKey(from: password, salt: salt)
 
+        try self.init(validating: key, salt: salt)
+    }
+
+    init(validating key: SymmetricKey, salt: Data) throws {
+
         try CryptoKeyService.validate(key)
+
+        try KeyDerivationService.validateSalt(salt)
 
         self.key = key
 
