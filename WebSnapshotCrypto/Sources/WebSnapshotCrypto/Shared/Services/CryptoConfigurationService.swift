@@ -46,11 +46,29 @@ public enum CryptoConfigurationService {
         _ = try CryptoConfigurationValidator.validatedKey(configuration)
     }
 
+    // Unlock
     public static func unlock(_ configuration: CryptoConfiguration, password: String) throws -> KeyEncryptionKey {
 
         let wrappedKey = try CryptoConfigurationValidator.validatedKey(configuration)
 
         let passwordKey = try PasswordKey(password, configuration.keyDerivation.salt)
+
+        return try unwrap(wrappedKey, configuration, using: passwordKey)
+    }
+
+    // Unlock
+    static func unlock(_ configuration: CryptoConfiguration, using passwordKey: PasswordKey) throws -> KeyEncryptionKey {
+
+        let wrappedKey = try CryptoConfigurationValidator.validatedKey(configuration)
+
+        guard passwordKey.salt == configuration.keyDerivation.salt else {
+            throw CryptoError.invalidConfiguration
+        }
+
+        return try unwrap(wrappedKey, configuration, using: passwordKey)
+    }
+
+    private static func unwrap(_ wrappedKey: WrappedKey<KeyEncryptionKey>, _ configuration: CryptoConfiguration, using passwordKey: PasswordKey) throws -> KeyEncryptionKey {
 
         let context = KeyWrappingContext(cryptoLibraryID: configuration.cryptoLibraryID, keyID: configuration.keyEncryption.keyID)
 
