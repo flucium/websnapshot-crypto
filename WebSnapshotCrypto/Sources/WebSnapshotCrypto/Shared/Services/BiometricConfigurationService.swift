@@ -134,7 +134,14 @@ public enum BiometricConfigurationService {
 
         let biometric = try makeConfiguration(configuration, password: password, using: provider)
 
-        _ = try await unlock(configuration, using: biometric, reason: reason, provider: provider)
+        do {
+            
+            _ = try await unlock(configuration, using: biometric, reason: reason, provider: provider)
+            
+        } catch CryptoError.biometricAuthenticationCancelledByUser {
+            
+            throw CancellationError()
+        }
 
         try Task.checkCancellation()
 
