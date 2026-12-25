@@ -35,6 +35,8 @@ public enum CryptoError: Error, Equatable, Sendable {
 
     case biometricAuthenticationFailed
 
+    case biometricAuthenticationCancelledByUser
+
     case biometricKeyUnavailable
 
     case invalidBiometricConfiguration
