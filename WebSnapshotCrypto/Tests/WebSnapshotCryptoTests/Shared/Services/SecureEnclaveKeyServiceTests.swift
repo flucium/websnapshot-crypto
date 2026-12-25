@@ -1,6 +1,8 @@
 #if os(macOS)
 import CryptoKit
 import Foundation
+import LocalAuthentication
+import Security
 import Testing
 @testable import WebSnapshotCrypto
 
@@ -33,6 +35,47 @@ struct TestBiometricKeyProvider: BiometricKeyProvider {
 }
 
 struct SecureEnclaveKeyServiceTests {
+
+    @available(macOS 14, *)
+    @Test func distinguishesUserCancellationFromOtherInterruptions() {
+        let userCancel = NSError(domain: LAError.errorDomain, code: LAError.Code.userCancel.rawValue)
+        let secureEnclaveCancel = NSError(domain: NSOSStatusErrorDomain, code: Int(errSecUserCanceled))
+
+        for error in [userCancel, secureEnclaveCancel] {
+            #expect(SecureEnclaveKeyService.authenticationError(error) as? CryptoError == .biometricAuthenticationCancelledByUser)
+        }
+
+        for code in [LAError.Code.appCancel, .systemCancel] {
+            let error = NSError(domain: LAError.errorDomain, code: code.rawValue)
+            #expect(SecureEnclaveKeyService.authenticationError(error) is CancellationError)
+        }
+    }
+
+    @available(macOS 14, *)
+    @Test func taskCancellationTakesPrecedenceOverUserCancellation() async {
+        let cancelled = await Task {
+            withUnsafeCurrentTask { task in
+                task?.cancel()
+            }
+
+            let error = NSError(domain: LAError.errorDomain, code: LAError.Code.userCancel.rawValue)
+            return SecureEnclaveKeyService.authenticationError(error) is CancellationError
+        }.value
+
+        #expect(cancelled)
+    }
+
+    @available(macOS 14, *)
+    @Test func cancellingTouchIDAbortsRegistration() async throws {
+        let configuration = try CryptoConfigurationService.create(password: "password")
+        let provider = TestBiometricKeyProvider {
+            throw CryptoError.biometricAuthenticationCancelledByUser
+        }
+
+        await #expect(throws: CancellationError.self) {
+            try await BiometricConfigurationService.create(configuration, password: "password", reason: "Register", using: provider)
+        }
+    }
 
     @available(macOS 14, *)
     @Test func registrationRequiresSuccessfulAuthentication() async throws {
