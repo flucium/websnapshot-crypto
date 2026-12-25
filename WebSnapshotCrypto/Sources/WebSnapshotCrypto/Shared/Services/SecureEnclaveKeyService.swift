@@ -121,7 +121,10 @@ struct SecureEnclaveKeyService: BiometricKeyProvider {
         }
     }
     
-    private static func authenticationError(_ error: any Error) -> any Error {
+    // ===
+    // Authentication error
+    // ===
+    static func authenticationError(_ error: any Error) -> any Error {
 
         if Task.isCancelled || error is CancellationError {
             return CancellationError()
@@ -135,7 +138,14 @@ struct SecureEnclaveKeyService: BiometricKeyProvider {
             
             switch error.code {
             
-            case .userCancel, .appCancel, .systemCancel:
+            // ===
+            // Biometric authentication
+            //  cancelled by user
+            // ===
+            case .userCancel:
+                return CryptoError.biometricAuthenticationCancelledByUser
+
+            case .appCancel, .systemCancel:
                 return CancellationError()
             
             case .biometryNotEnrolled:
@@ -157,8 +167,13 @@ struct SecureEnclaveKeyService: BiometricKeyProvider {
         if status.domain == NSOSStatusErrorDomain {
             switch status.code {
             
+                
+            // ===
+            // Biometric authentication
+            //  cancelled by user
+            // ===
             case Int(errSecUserCanceled):
-                return CancellationError()
+                return CryptoError.biometricAuthenticationCancelledByUser
             
             case Int(errSecAuthFailed):
                 return CryptoError.biometricAuthenticationFailed
