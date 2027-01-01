@@ -61,6 +61,14 @@ fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
 
+# Compress
+*.tar
+**/.tar
+*.tar.gz
+**/.tar.gz
+*.zip
+**/.zip
+
 *.txt
 **/.txt
 .*
