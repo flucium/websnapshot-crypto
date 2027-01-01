@@ -78,7 +78,8 @@ struct BiometricConfigurationServiceTests {
             }
         }
 
-        try check("formatVersion", 2, error: .unsupportedBiometricConfigurationVersion)
+        try check("formatVersion", 3, error: .unsupportedBiometricConfigurationVersion)
+        try check("formatVersion", 2)
         try check("revision", 0)
         try check("privateKeyRepresentation", "")
         try check("privateKeyRepresentation", Data(repeating: 1, count: 8193).base64EncodedString())
