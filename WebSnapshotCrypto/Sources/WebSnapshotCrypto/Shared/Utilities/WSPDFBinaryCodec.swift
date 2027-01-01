@@ -6,17 +6,17 @@ enum WSPDFBinaryCodec {
 
         var data = WSPDFHeader.magicNumber
 
-        data.reserveCapacity(WSPDFHeader.headerSize)
+        data.reserveCapacity(header.encodedSize)
 
-        append(WSPDFHeader.formatVersion, to: &data)
+        append(header.version, to: &data)
 
-        append(UInt16(WSPDFHeader.headerSize), to: &data)
+        append(UInt16(header.encodedSize), to: &data)
 
         data.append(WSPDFHeader.cipherSuite)
 
         data.append(WSPDFHeader.purpose.rawValue)
 
-        append(WSPDFHeader.flags, to: &data)
+        append(header.isSigned ? WSPDFHeader.signedFlags : WSPDFHeader.flags, to: &data)
 
         append(header.cryptoLibraryID, to: &data)
 
@@ -27,6 +27,8 @@ enum WSPDFBinaryCodec {
         append(header.contentID, to: &data)
 
         append(header.encryptedPDFSize, to: &data)
+
+        if let fingerprint = header.signingKeyFingerprint { data.append(fingerprint) }
 
         return data
     }
@@ -43,24 +45,48 @@ enum WSPDFBinaryCodec {
 
         return try data.prefix(WSPDFHeader.headerSize).withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
 
+            let version = bytes.loadUnaligned(fromByteOffset: 8, as: UInt16.self).bigEndian
+            
+            // Format
+            //  version
+            //  header size
+            //  cipher suite
+            //  purpose
+            //  flags
             try WSPDFValidator.validateFormat(
-                version: bytes.loadUnaligned(fromByteOffset: 8, as: UInt16.self).bigEndian,
+                version: version,
                 headerSize: bytes.loadUnaligned(fromByteOffset: 10, as: UInt16.self).bigEndian,
                 cipherSuite: bytes[12],
                 purpose: bytes[13],
                 flags: bytes.loadUnaligned(fromByteOffset: 14, as: UInt16.self).bigEndian
             )
 
+            // Size
             let size = bytes.loadUnaligned(fromByteOffset: 80, as: UInt64.self).bigEndian
 
+            // Validate PDF size
             try WSPDFValidator.validatePDFSize(size)
 
+            let signed = version == WSPDFHeader.signedFormatVersion
+            
+            guard !signed || data.count >= WSPDFHeader.signedHeaderSize else {
+                throw CryptoError.invalidWSPDFHeader
+            }
+
+            // WSPDF Header
+            //  crypto library id
+            //  key id
+            //  file id
+            //  content id
+            //  encrypted pdf size
+            //  signing key fingerprint ? ...
             return WSPDFHeader(
                 cryptoLibraryID: UUID(uuid: bytes.loadUnaligned(fromByteOffset: 16, as: uuid_t.self)),
                 keyID: UUID(uuid: bytes.loadUnaligned(fromByteOffset: 32, as: uuid_t.self)),
                 fileID: UUID(uuid: bytes.loadUnaligned(fromByteOffset: 48, as: uuid_t.self)),
                 contentID: UUID(uuid: bytes.loadUnaligned(fromByteOffset: 64, as: uuid_t.self)),
-                encryptedPDFSize: size
+                encryptedPDFSize: size,
+                signingKeyFingerprint: signed ? Data(data.dropFirst(WSPDFHeader.headerSize).prefix(WSPDFHeader.signingKeyFingerprintSize)) : nil
             )
         }
     }
@@ -70,6 +96,7 @@ enum WSPDFBinaryCodec {
         withUnsafeBytes(of: value.bigEndian) {
             data.append(contentsOf: $0)
         }
+        
     }
 
     private static func append(_ value: UUID, to data: inout Data) {
