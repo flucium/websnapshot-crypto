@@ -14,12 +14,15 @@ struct WSPDFContainer: Sendable {
     let wrappedKey: WrappedKey<ContentEncryptionKey>
 
     let data: Data
-
+    
+    // Authenticated
     var authenticatedData: Data {
-        data.prefix(Self.authenticatedDataSize)
+        data.prefix(header.encodedSize + Self.wrappedKeySize)
     }
 
+    // Encrypted
     var encryptedPDF: Data {
-        data.dropFirst(Self.authenticatedDataSize)
+        data.dropFirst(header.encodedSize + Self.wrappedKeySize)
+            .dropLast(header.isSigned ? WSPDFHeader.signatureSize : 0)
     }
 }
