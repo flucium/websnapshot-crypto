@@ -9,16 +9,82 @@ import CryptoKit
 @available(macOS 14, *)
 public enum BiometricConfigurationService {
 
-    private static let maximumByteCount = 16 * 1024
+    private static let maximumByteCount = 32 * 1024
 
     public static func checkAvailability() throws {
-
+        
+        // ===
+        // macOS 26
+        // ===
+        guard #available(macOS 26, *) else {
+            
+            // CryptoError: postQuantumUnavailable
+            throw CryptoError.postQuantumUnavailable
+            
+        }
+        
+        // Secure Enclave key service
+        //  check-availability
         try SecureEnclaveKeyService.checkAvailability()
     }
 
-    public static func create(_ configuration: CryptoConfiguration, password: String, reason: String) async throws -> BiometricConfiguration {
+    public static func checkLegacyAvailability() throws {
+        
+        try SecureEnclaveKeyService.checkAvailability()
+        
+    }
 
-        try await create(configuration, password: password, reason: reason, using: SecureEnclaveKeyService())
+    public static func create(_ configuration: CryptoConfiguration, password: String, reason: String) async throws -> BiometricConfiguration {
+        
+        // ===
+        // macOS 26
+        // ===
+        guard #available(macOS 26, *) else {
+            throw CryptoError.postQuantumUnavailable
+        }
+        
+        // PQ biometric configuration (service. create)
+        //  configuration
+        //  password
+        //  reason
+        //  SecureEnclaveKeyService(using)
+        return try await PQBiometricConfigurationService.create(configuration, password: password, reason: reason, using: SecureEnclaveKeyService())
+    }
+
+    // Explicit legacy creation for supported older systems;
+    //  never a fallback
+    //      when ML-KEM registration fails
+    public static func createLegacy(_ configuration: CryptoConfiguration, password: String, reason: String) async throws -> BiometricConfiguration {
+        
+        try await create( configuration, password: password, reason: reason, using: SecureEnclaveKeyService() )
+    }
+
+    // ===
+    // macOS 26
+    // ===
+    @available(macOS 26, *)
+    public static func migrate(_ configuration: CryptoConfiguration, from legacy: BiometricConfiguration, password: String, reason: String) async throws -> BiometricConfiguration {
+        
+        try await migrate( configuration, from: legacy, password: password, reason: reason, using: SecureEnclaveKeyService() )
+        
+    }
+
+    // ===
+    // macOS 26
+    // ===
+    @available(macOS 26, *)
+    static func migrate(_ configuration: CryptoConfiguration, from legacy: BiometricConfiguration, password: String, reason: String, using provider: any PQBiometricKeyProvider) async throws -> BiometricConfiguration {
+        
+        try validate(legacy, for: configuration)
+        
+        guard legacy.formatVersion == BiometricConfiguration.legacyFormatVersion else {
+            
+            throw CryptoError.unsupportedBiometricConfigurationVersion
+            
+        }
+        
+        // The application replaces the old record only after this succeeds.
+        return try await PQBiometricConfigurationService.create(configuration, password: password, reason: reason, using: provider)
     }
     
     public static func encode(_ biometric: BiometricConfiguration) throws -> Data {
@@ -29,7 +95,21 @@ public enum BiometricConfigurationService {
 
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
 
-        return try encoder.encode(biometric)
+        let data = try encoder.encode(biometric)
+        
+        // Data count <= maximumByteCount
+        //
+        // NOT biometric format version == Biometric configuration (legacy format version)
+        //
+        // Data count
+        //  <=
+        // 16 * 1024
+        guard data.count <= maximumByteCount, biometric.formatVersion != BiometricConfiguration.legacyFormatVersion || data.count <= 16 * 1024 else {
+            
+            throw CryptoError.invalidBiometricConfiguration
+        }
+        
+        return data
     }
 
     public static func decode(_ data: Data) throws -> BiometricConfiguration {
@@ -53,17 +133,67 @@ public enum BiometricConfigurationService {
 
         try validate(biometric)
 
+        guard biometric.formatVersion != BiometricConfiguration.legacyFormatVersion || data.count <= 16 * 1024 else {
+            throw CryptoError.invalidBiometricConfiguration
+        }
+
         return biometric
     }
 
     public static func validate(_ biometric: BiometricConfiguration) throws {
 
-        guard biometric.formatVersion == BiometricConfiguration.currentFormatVersion else {
+        guard biometric.formatVersion == BiometricConfiguration.legacyFormatVersion || biometric.formatVersion == BiometricConfiguration.currentFormatVersion else {
+            
             throw CryptoError.unsupportedBiometricConfigurationVersion
         }
 
+        if biometric.formatVersion == BiometricConfiguration.currentFormatVersion {
+            
+            // Biometric
+            //  revision (> 0)
+            //
+            //  privateKey representation
+            //
+            //  privateKey representation count
+            //          <=
+            //      16 * 1024
+            //
+            //  algorithm
+            //          ==
+            //      mlkem1024HKDFSHA512AES256GCM
+            //
+            //  recipient public key count
+            //          <=
+            //      1568
+            //
+            //  encapsulated key count
+            //          ==
+            //      1568
+            //
+            //  encrypted password key count
+            //          ==
+            //      60
+            guard
+                biometric.revision > 0,
+                !biometric.privateKeyRepresentation.isEmpty,
+                biometric.privateKeyRepresentation.count <= 16 * 1024,
+                biometric.algorithm == .mlkem1024HKDFSHA512AES256GCM,
+                biometric.recipientPublicKey?.count == 1568,
+                biometric.encapsulatedKey.count == 1568,
+                biometric.encryptedPasswordKey.count == 60 else {
+                
+                // CryptoError: invalidBiometricConfiguration
+                throw CryptoError.invalidBiometricConfiguration
+            }
+            
+            return
+        }
+        
+        
         guard
             biometric.revision > 0,
+            biometric.algorithm == nil,
+            biometric.recipientPublicKey == nil,
             !biometric.privateKeyRepresentation.isEmpty,
             biometric.privateKeyRepresentation.count <= 8 * 1024,
             biometric.encapsulatedKey.count == 65,
@@ -91,6 +221,28 @@ public enum BiometricConfigurationService {
         }
     }
 
+    static func unlock(_ configuration: CryptoConfiguration, using biometric: BiometricConfiguration, reason: String, requirePostQuantum: Bool = false) async throws -> KeyEncryptionKey {
+        
+        try validate(biometric, for: configuration)
+        
+        if biometric.formatVersion == BiometricConfiguration.currentFormatVersion {
+            
+            guard #available(macOS 26, *) else {
+                throw CryptoError.postQuantumUnavailable
+            }
+        
+            
+            return try await PQBiometricConfigurationService.unlock(configuration, using: biometric, reason: reason, provider: SecureEnclaveKeyService())
+            
+        }
+        
+        guard !requirePostQuantum else {
+            throw CryptoError.unsupportedBiometricConfigurationVersion
+        }
+        
+        return try await unlock(configuration, using: biometric, reason: reason, provider: SecureEnclaveKeyService())
+    }
+
     static func unlock(_ configuration: CryptoConfiguration, using biometric: BiometricConfiguration, reason: String, provider: any BiometricKeyProvider) async throws -> KeyEncryptionKey {
 
         try Task.checkCancellation()
@@ -98,6 +250,10 @@ public enum BiometricConfigurationService {
         try validateReason(reason)
 
         try validate(biometric, for: configuration)
+
+        guard biometric.formatVersion == BiometricConfiguration.legacyFormatVersion else {
+            throw CryptoError.unsupportedBiometricConfigurationVersion
+        }
 
         var recipient = try await provider.recipient(for: biometric, reason: reason)
 
@@ -169,7 +325,7 @@ public enum BiometricConfigurationService {
         }
 
         return BiometricConfiguration(
-            formatVersion: BiometricConfiguration.currentFormatVersion,
+            formatVersion: BiometricConfiguration.legacyFormatVersion,
             revision: configuration.revision, cryptoLibraryID: configuration.cryptoLibraryID,
             keyID: configuration.keyEncryption.keyID,
             privateKeyRepresentation: key.representation,
