@@ -6,11 +6,14 @@ enum WSPDFValidator {
 
     static func validateFormat(version: UInt16, headerSize: UInt16, cipherSuite: UInt8, purpose: UInt8, flags: UInt16) throws {
 
-        guard version == WSPDFHeader.formatVersion else {
+        guard version == WSPDFHeader.formatVersion || version == WSPDFHeader.signedFormatVersion else {
             throw CryptoError.unsupportedWSPDFVersion
         }
 
-        guard headerSize == WSPDFHeader.headerSize else {
+        // Signed
+        let signed = version == WSPDFHeader.signedFormatVersion
+        
+        guard headerSize == (signed ? WSPDFHeader.signedHeaderSize : WSPDFHeader.headerSize) else {
             throw CryptoError.invalidHeaderSize
         }
 
@@ -22,7 +25,8 @@ enum WSPDFValidator {
             throw CryptoError.invalidKeyPurpose
         }
 
-        guard flags == WSPDFHeader.flags else {
+        // CryptoError: unsupportedFlags
+        guard flags == (signed ? WSPDFHeader.signedFlags : WSPDFHeader.flags) else {
             throw CryptoError.unsupportedFlags
         }
     }
@@ -41,11 +45,14 @@ enum WSPDFValidator {
     @available(macOS 10.15, iOS 13, tvOS 13, watchOS 6, *)
     static func validateSize(_ count: Int, header: WSPDFHeader) throws {
 
-        guard count >= WSPDFContainer.overhead else {
+        // Overhead : WSPDFContainer
+        let overhead = WSPDFContainer.overhead + header.encodedSize - WSPDFHeader.headerSize + (header.isSigned ? WSPDFHeader.signatureSize : 0)
+        
+        guard count >= overhead else {
             throw CryptoError.invalidWSPDFSize
         }
 
-        let size = count - WSPDFContainer.overhead
+        let size = count - overhead
 
         guard size <= maximumPDFSize else {
             throw CryptoError.wspdfTooLarge
