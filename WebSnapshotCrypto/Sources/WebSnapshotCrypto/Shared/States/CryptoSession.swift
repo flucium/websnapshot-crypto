@@ -82,14 +82,32 @@ public actor CryptoSession {
     // ===
     // macOS
     // ===
+    //
+    // ===
+    // UNLOCK
+    //  require [POST QUANTUM](bool)
+    // ===
     #if os(macOS)
     @available(macOS 14, *)
-    public func unlock(biometricConfiguration: BiometricConfiguration, reason: String) async throws {
-
-        try await unlock(biometricConfiguration: biometricConfiguration, reason: reason, using: SecureEnclaveKeyService())
+    public func unlock(biometricConfiguration: BiometricConfiguration, reason: String, requirePostQuantum: Bool = false) async throws {
         
+        try await unlock {
+            configuration in
+            
+            // Biometric configuration (service)
+            //  configuration
+            //  biometric configuration(using)
+            //  reason
+            //  require post quantum
+            try await BiometricConfigurationService.unlock(configuration, using: biometricConfiguration, reason: reason, requirePostQuantum: requirePostQuantum)
+        }
     }
-
+    
+    
+    // ===
+    // UNLOCK
+    //  any BiometricKeyProvider
+    // ===
     @available(macOS 14, *)
     func unlock(biometricConfiguration: BiometricConfiguration, reason: String, using provider: any BiometricKeyProvider) async throws {
 
@@ -99,6 +117,28 @@ public actor CryptoSession {
             try await BiometricConfigurationService.unlock(configuration, using: biometricConfiguration, reason: reason, provider: provider)
         }
         
+    }
+    
+    // ===
+    // macOS 26
+    // ===
+    //
+    // ===
+    // Provider: PQBiometricKeyProvider
+    // ===
+    @available(macOS 26, *)
+    func unlock(biometricConfiguration: BiometricConfiguration, reason: String, using provider: any PQBiometricKeyProvider) async throws {
+        
+        try await unlock {
+            configuration in
+            
+            // PQ biometric configuration (service)
+            //  configuration
+            //  biometric configuration(using)
+            //  reason
+            //  provider
+            try await PQBiometricConfigurationService.unlock(configuration, using: biometricConfiguration, reason: reason, provider: provider)
+        }
     }
     #endif
 
@@ -223,6 +263,48 @@ public actor CryptoSession {
 
             try WSPDFService.decrypt(using: key, data, expectedFileID: expectedFileID, expectedContentID: expectedContentID)
         }
+    }
+
+    // ===
+    // macOS 26
+    // ==
+    #if os(macOS)
+    @available(macOS 26, *)
+    public func encryptSignedWSPDF(_ pdf: Data, fileID: UUID, signingKey: WSPDFSigningKey) async throws -> Data {
+        
+        // encrypt signed WSPDF (try await)
+        try await encryptSignedWSPDF(pdf, fileID: fileID, signer: signingKey)
+        
+    }
+    #endif
+
+    
+    // ===
+    // macOS 26
+    // ==
+    @available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *)
+    func encryptSignedWSPDF(_ pdf: Data, fileID: UUID, signer: any WSPDFSigner) async throws -> Data {
+        try await withKey {
+            key in
+            
+            try WSPDFService.encryptSigned(using: key, pdf, fileID: fileID, signer: signer)
+        }
+        
+    }
+
+    // ===
+    // macOS 26
+    // ==
+    @available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *)
+    public func decryptSignedWSPDF(_ data: Data, trustedPublicKey: Data, expectedFileID: UUID? = nil, expectedContentID: UUID? = nil) async throws -> Data {
+        
+        try await withKey {
+            key in
+        
+            try WSPDFService.decryptSigned(using: key, data, trustedPublicKey: trustedPublicKey, expectedFileID: expectedFileID, expectedContentID: expectedContentID)
+            
+        }
+        
     }
 
     private func withKey<Value: Sendable>(_ operation: @escaping @Sendable (KeyEncryptionKey) throws -> Value) async throws -> Value {
