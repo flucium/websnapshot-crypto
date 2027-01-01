@@ -80,4 +80,14 @@ public enum CryptoError: Error, Equatable, Sendable {
     case contentIDMismatch
 
     case combinedRepresentationUnavailable
+    
+    // Post quantum
+    //  unavailable
+    case postQuantumUnavailable
+    
+    case signatureRequired
+
+    case invalidSignature
+
+    case signingKeyMismatch
 }
