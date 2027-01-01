@@ -199,4 +199,107 @@ struct SecureEnclaveKeyService: BiometricKeyProvider {
         }
     }
 }
+
+// ===
+// macOS 26
+// ===
+@available(macOS 26, *)
+extension SecureEnclaveKeyService: PQBiometricKeyProvider {
+    
+    func generatePQKey() throws -> (publicKey: MLKEM1024.PublicKey, representation: Data) {
+        
+        // check availability
+        try Self.checkAvailability()
+        
+        // sec access control Create-with-flags
+        guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .biometryCurrentSet], nil) else {
+            
+            throw CryptoError.biometricKeyUnavailable
+            
+        }
+        
+        do {
+            
+            // Secure Enclave
+            //  MLKEM1024
+            //      Private key
+            let key = try SecureEnclave.MLKEM1024.PrivateKey(accessControl: access)
+        
+            //  Key: public key
+            //      data representation
+            return (key.publicKey, key.dataRepresentation)
+            
+        } catch {
+            throw Self.authenticationError(error)
+        }
+    }
+
+    func decapsulate(_ biometric: BiometricConfiguration, reason: String) async throws -> SymmetricKey {
+       
+        // Authentication
+        let authentication = Authentication(reason: reason)
+       
+        defer {
+            // authentication:
+            //  invalidate
+            authentication.context.invalidate()
+        }
+        
+        try Self.checkAvailability(authentication.context)
+        
+        return try await withTaskCancellationHandler {
+        
+            do {
+            
+                // Task:
+                //  check cancellation
+                try Task.checkCancellation()
+                
+                // authenticated (try await)
+                let authenticated = try await authentication.context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason:reason)
+                
+                // Authenticated
+                //  CryptoError: biometricAuthenticationFailed
+                guard authenticated else {
+                    throw CryptoError.biometricAuthenticationFailed
+                }
+                
+                // Task:
+                //  check cancellation
+                try Task.checkCancellation()
+                
+                // Secure Enclave
+                //  MLKEM1024
+                //      private key
+                let key = try SecureEnclave.MLKEM1024.PrivateKey(dataRepresentation: biometric.privateKeyRepresentation, authenticationContext: authentication.context)
+                
+                // From
+                //  public key raw representation:
+                //      CryptoError: invalidBiometricConfiguration
+                guard key.publicKey.rawRepresentation == biometric.recipientPublicKey else {
+                    throw CryptoError.invalidBiometricConfiguration
+                }
+                
+                // Secret
+                let secret = try key.decapsulate(biometric.encapsulatedKey)
+                
+                
+                // Task:
+                //  check cancellation
+                try Task.checkCancellation()
+                
+                return secret
+                
+            } catch {
+                throw Self.authenticationError(error)
+            }
+            
+        } onCancel: {
+        
+            // Authentication
+            //  invalidate
+            authentication.context.invalidate()
+        }
+    }
+}
 #endif
